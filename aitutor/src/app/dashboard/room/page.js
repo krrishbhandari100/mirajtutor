@@ -39,7 +39,8 @@ function RoomContent() {
   // AI speech state
   const isTutorSpeakingRef = useRef(false);
   const tutorCooldownRef = useRef(null);
-  const COOLDOWN_DELAY = 1200;
+
+  // Recognition stays on always; COOLDOWN_DELAY removed — no auto-restart needed;
 
   // Session
   const isSessionActiveRef = useRef(false);
@@ -137,6 +138,13 @@ function RoomContent() {
       const text = last[0].transcript.trim();
       if (!text) return;
 
+      if (isTutorSpeakingRef.current) {
+        // Student spoke while tutor was speaking — treat as interrupt
+        handleInterrupt(text);
+        // Fall through — transcript will be accumulated via silence timer
+        // and later emitted as speech_ended for backend processing
+      }
+
       if (!speakingRef.current) {
         speakingRef.current = true;
         socket.emit('speech_started');
@@ -188,63 +196,22 @@ function RoomContent() {
   };
 
   // =====================================================================
-  // INTERRUPT DETECTION (AnalyserNode RMS loop during AI speech)
+  // INTERRUPT HELPERS
   // =====================================================================
 
-  const startInterruptDetection = () => {
-    if (!audioContextRef.current || !analyserRef.current) return;
+  const handleInterrupt = async (transcript) => {
+    // Clear queue — new query takes absolute priority
+    itemQueueRef.current = [];
+    interruptedQueueBackupRef.current = [];
 
-    const dataArray = new Uint8Array(analyserRef.current.frequencyBinCount);
+    interruptedRef.current = true;
+    isProcessingRef.current = false;
 
-    const detect = async () => {
-      if (!isTutorSpeakingRef.current || !isSessionActiveRef.current || sessionStoppedRef.current || isMutedRef.current) {
-        interruptAnimationRef.current = requestAnimationFrame(detect);
-        return;
-      }
+    // Stop avatar speech if playing
+    await stopTutorSpeech();
 
-      analyserRef.current.getByteTimeDomainData(dataArray);
-      let sum = 0;
-      for (let i = 0; i < dataArray.length; i++) {
-        const val = (dataArray[i] - 128) / 128;
-        sum += val * val;
-      }
-      const rms = Math.sqrt(sum / dataArray.length);
-
-      if (rms > 0.08) {
-        interruptedQueueBackupRef.current = itemQueueRef.current.splice(0);
-        isProcessingRef.current = false;
-        interruptedRef.current = true;
-
-        if (!recognitionRef.current) {
-          recognitionRestartRef.current = true;
-          startRecognition();
-        }
-
-        await stopTutorSpeech();
-
-        if (tutorCooldownRef.current) {
-          clearTimeout(tutorCooldownRef.current);
-          tutorCooldownRef.current = null;
-        }
-        isTutorSpeakingRef.current = false;
-
-        socket.emit('user_interrupted');
-        setStatusText('Listening...');
-        interruptAnimationRef.current = requestAnimationFrame(detect);
-        return;
-      }
-
-      interruptAnimationRef.current = requestAnimationFrame(detect);
-    };
-
-    interruptAnimationRef.current = requestAnimationFrame(detect);
-  };
-
-  const stopInterruptDetection = () => {
-    if (interruptAnimationRef.current) {
-      cancelAnimationFrame(interruptAnimationRef.current);
-      interruptAnimationRef.current = null;
-    }
+    socket.emit('user_interrupted', { text: transcript });
+    setStatusText('Listening...');
   };
 
   // =====================================================================
@@ -253,25 +220,10 @@ function RoomContent() {
 
   const setTutorSpeaking = (speaking) => {
     if (speaking) {
-      if (tutorCooldownRef.current) {
-        clearTimeout(tutorCooldownRef.current);
-        tutorCooldownRef.current = null;
-      }
       isTutorSpeakingRef.current = true;
-      stopRecognition();
-      startInterruptDetection();
+      // Recognition stays on always; transcript will be used for interrupt trigger
     } else {
       isTutorSpeakingRef.current = false;
-      stopInterruptDetection();
-
-      tutorCooldownRef.current = setTimeout(() => {
-        tutorCooldownRef.current = null;
-        recognitionRestartRef.current = true;
-        startRecognition();
-        if (!isMutedRef.current) {
-          setStatusText('Session active');
-        }
-      }, COOLDOWN_DELAY);
     }
   };
 
@@ -393,39 +345,17 @@ function RoomContent() {
         if (!sessionStoppedRef.current) setStatusText('Session active');
         return;
       }
-      if (itemQueueRef.current.length === 0 && interruptedQueueBackupRef.current.length > 0) {
-        resumeInterruptedTeaching();
+      // If interrupt happened and queue was cleared externally, skip resume
+      if (itemQueueRef.current.length === 0) {
+        setStatusText('Session active');
+        if (!sessionStoppedRef.current) setTutorSpeaking(false);
         return;
       }
       processNextItem();
     }
   };
 
-  const resumeInterruptedTeaching = async () => {
-    try {
-      setStatusText('Continuing...');
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/tts`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: 'Now, continuing with what I was explaining earlier.' }),
-      });
-      if (!res.ok) throw new Error(`TTS status ${res.status}`);
-      const ttsData = await res.json();
-      itemQueueRef.current = [{
-        audio: ttsData.audio,
-        words: ttsData.words || [],
-        wtimes: ttsData.wtimes || [],
-        wdurations: ttsData.wdurations || [],
-        boardresponse: null,
-        targetPage: null,
-      }, ...interruptedQueueBackupRef.current];
-    } catch (err) {
-      console.error('Failed to generate connecting sentence:', err);
-      itemQueueRef.current = interruptedQueueBackupRef.current;
-    }
-    interruptedQueueBackupRef.current = [];
-    processNextItem();
-  };
+  
 
   const updateBoardPageState = () => {
     const board = boardRef.current;
@@ -539,7 +469,6 @@ function RoomContent() {
     speakingRef.current = false;
 
     stopRecognition();
-    stopInterruptDetection();
     isTutorSpeakingRef.current = false;
 
     if (tutorCooldownRef.current) {
@@ -566,7 +495,6 @@ function RoomContent() {
 
   const cleanupSession = () => {
     stopRecognition();
-    stopInterruptDetection();
     if (micStreamRef.current) {
       micStreamRef.current.getTracks().forEach(t => t.stop());
       micStreamRef.current = null;

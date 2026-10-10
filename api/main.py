@@ -480,22 +480,17 @@ async def speech_started(sid):
 
 
 @sio.event
-async def user_interrupted(sid):
+async def user_interrupted(sid, data: dict):
     print(f"🛑 Student {sid} interrupted the AI!")
     interruption_flags[sid] = True
     continue_teaching_sids.discard(sid)
-    if session_board_pages[sid]['cmd_count'] > 0:
-        session_board_pages[sid]['total'] += 1
-        session_board_pages[sid]['current'] = session_board_pages[sid]['total']
-        session_board_pages[sid]['cmd_count'] = 0
+    # Queue cleared in frontend handleInterrupt; no need to append here –
+    # -- speech_ended handles transcript processing uniformly
 
 
 @sio.event
 async def speech_ended(sid, data=None):
     print(f"🛑 {sid} stopped speaking")
-
-    if interruption_flags.get(sid):
-        return
 
     user_text = (data.get('text', '') if isinstance(data, dict) else '').strip()
     if not user_text:
@@ -519,9 +514,6 @@ async def speech_ended(sid, data=None):
         doc_info = uploaded_documents.get(sid, {})
         doc_images = [p["image_base64"] for p in doc_info.get("pages", [])]
 
-        if interruption_flags.get(sid):
-            return
-
         # ── STREAMING OLLAMA + PARALLEL TTS ──
         buffer = ""
         tts_task = None
@@ -532,10 +524,6 @@ async def speech_ended(sid, data=None):
             board_context=board_ctx, document_images=doc_images,
             speaking_lang=speaking_lang, writing_lang=writing_lang,
         ):
-            if interruption_flags.get(sid):
-                if tts_task:
-                    tts_task.cancel()
-                return
             buffer += token
             if tts_task is None:
                 text = _try_extract_speakingresponse(buffer)
@@ -548,15 +536,10 @@ async def speech_ended(sid, data=None):
 
         ai_response_text = buffer
 
-        if interruption_flags.get(sid):
-            if tts_task:
-                tts_task.cancel()
-            return
-
         # Debug: print raw model output
         print(f"\n{'='*60}\n📦 MODEL RAW OUTPUT:\n{ai_response_text}\n{'='*60}")
 
-        if not ai_response_text or interruption_flags.get(sid):
+        if not ai_response_text:
             return
 
         chunk = None
@@ -640,7 +623,7 @@ async def speech_ended(sid, data=None):
 
 async def continue_teaching(sid, topic, system_prompt, doc_images, chunk_index=1, speaking_lang="en", writing_lang="en"):
     try:
-        while sid in continue_teaching_sids and not interruption_flags.get(sid):
+        while sid in continue_teaching_sids:
             print(f"🧠 Generating AI response (continuation chunk {chunk_index})...")
 
             board_pages = session_board_pages.get(sid, {"current": 1, "total": 1, "cmd_count": 0})
@@ -659,7 +642,7 @@ async def continue_teaching(sid, topic, system_prompt, doc_images, chunk_index=1
                 writing_lang=writing_lang,
             )
 
-            if not ai_response_text or interruption_flags.get(sid):
+            if not ai_response_text:
                 break
 
             print(f"\n{'='*60}\n📦 CONTINUATION RAW OUTPUT:\n{ai_response_text}\n{'='*60}")

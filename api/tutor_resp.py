@@ -157,7 +157,7 @@ def generate_tutor_response(subject, topic, system_prompt, chat_history, msg,
     messages.append(user_msg)
 
     response = chat(
-        model="minimax-m3:cloud",
+        model="gemma4:31b-cloud",
         messages=messages,
     )
 
@@ -190,6 +190,6 @@ def generate_tutor_response_stream(subject, topic, system_prompt, chat_history, 
         user_msg["images"] = document_images
     messages.append(user_msg)
 
-    stream = chat(model="minimax-m3:cloud", messages=messages, stream=True)
+    stream = chat(model="gemma4:31b-cloud", messages=messages, stream=True)
     for chunk in stream:
         yield chunk['message']['content']
