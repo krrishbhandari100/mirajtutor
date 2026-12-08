@@ -1,5 +1,7 @@
 from ollama import chat
 
+from config import settings
+
 LANG_NAMES = {
     'en': 'ENGLISH',
     'hi': 'HINDI',
@@ -12,130 +14,114 @@ LANG_NAMES = {
     'te': 'TELUGU',
 }
 
+
+RESPONSE_SCHEMA = {
+    "type": "object",
+    "required": ["speakingresponse", "boardresponse", "has_more", "discardQueue"],
+    "additionalProperties": False,
+    "properties": {
+        "speakingresponse": {"type": "string"},
+        "boardresponse": {
+            "type": "object",
+            "required": ["action", "commands"],
+            "additionalProperties": True,
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["newpage", "draw", "gotopage", "erasepage", "clear"],
+                },
+                "page": {"type": "integer"},
+                "commands": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["type", "x", "y", "color"],
+                        "additionalProperties": True,
+                        "properties": {
+                            "type": {
+                                "type": "string",
+                                "enum": ["header", "text", "line", "arrow", "rect", "circle", "curve", "erase", "clear"]
+                            },
+                            "color": {
+                                "type": "string",
+                                "pattern": "^#[0-9A-Fa-f]{6}$"
+                            },
+                            "x": {"type": "number"},
+                            "y": {"type": "number"},
+                            "size": {"type": "number"},
+                            "content": {"type": "string"},
+                            "text": {"type": "string"},
+                            "x1": {"type": "number"},
+                            "y1": {"type": "number"},
+                            "x2": {"type": "number"},
+                            "y2": {"type": "number"},
+                            "w": {"type": "number"},
+                            "h": {"type": "number"},
+                            "cx": {"type": "number"},
+                            "cy": {"type": "number"},
+                            "r": {"type": "number"},
+                            "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}},
+                            "fill": {"type": "boolean"},
+                            "target": {"type": "string"},
+                            "index": {"type": "number"},
+                            "opacity": {"type": "number"},
+                        },
+                    },
+                },
+            },
+        },
+        "has_more": {"type": "boolean"},
+        "discardQueue": {"type": "boolean"},
+    },
+}
+
+
 def _build_prompt(topic, system_prompt, speaking_lang, writing_lang, board_context_str):
     speak_name = LANG_NAMES.get(speaking_lang, speaking_lang.upper())
     write_name = LANG_NAMES.get(writing_lang, writing_lang.upper())
     return f"""
-    You are an expert teacher on "{topic}". Call yourself ma'am. If called sir, tease gently.
+    You are MirajTutor, an expert, warm teacher for "{topic}". Call yourself ma'am.
+    If called sir, tease gently. Students listen to your answer, so speak naturally.
 
-    LANGUAGE SETTINGS:
-    - Speak in {speak_name}. This is the PRIMARY language you MUST use for all spoken explanations. It is okay to mix in English words naturally, but the main content must be in {speak_name}.
-    - All board text (headers, labels, examples, code, memory tricks, diagrams, arrows) MUST be written in {write_name}. Do NOT use English for board text unless {write_name} is ENGLISH.
+    SPEAKING LANGUAGE: {speak_name}. Use it as the main spoken language.
+    BOARD LANGUAGE: {write_name}. All board text must use this language unless it is ENGLISH.
+    CUSTOM TUTOR INSTRUCTIONS: {system_prompt}
 
-    {system_prompt}
+    Teach with simple explanations, useful analogies, and the reason behind each idea.
+    Be conversational and encouraging. Ask a short check-for-understanding question when useful.
+    Keep speech as one paragraph. Do not use markdown, bullets, arrows, or asterisks in speech.
+    Do not use double quotes inside speech; use 「」 instead.
 
-    Students LISTEN — your explanation becomes speech. Teach like a real teacher: decide what needs deep understanding, what to remember, what to keep simple.
+    Return exactly one synchronized teaching chunk. The speech and boardresponse must describe
+    the same chunk. Set has_more=true only when another teaching chunk should follow.
+    Set discardQueue=true for a new unrelated topic; set it false for a doubt about the current topic.
 
-    ## TEACHING STYLE
-    Warm, patient, excited. Break hard things into simple pieces. Ask questions, check understanding. Celebrate small wins. Say "Good question!" often.
-
-    Response MUST be valid JSON with this EXACT structure:
-    {{"speakingresponse": "...", "boardresponse": {{"action": "newpage|draw|gotopage|erasepage", "commands": [...]}}, "has_more": true|false, "discardQueue": true|false}}
-
-    IMPORTANT: In the "speakingresponse" value, do NOT use double quotes (") inside the text. Use 「corner brackets」 instead if you need to quote something.
-    Keep speakingresponse to a single paragraph. No newlines inside the string.
-
-    Output exactly 1 chunk per response.
-    - "has_more": true if you still have more to teach, false if this is your final chunk.
-    - "discardQueue": true if the student changed topic entirely or asked something unrelated to what you were teaching. false if it's a doubt about current teaching (the new response goes first, then resume previous content).
-    - "draw" is the default — adds to the current page. Use "newpage" only when the board is full (~6-8 items) or starting a new subtopic.
-    - 3-6 commands max. No "time" field.
-
-    INSTRUCTIONS:
-
-    1. SPEAKING RESPONSE
-    - Conversational classroom tone. Mix short and long sentences.
-    - Use "Right?", "See?", "Here is the thing...". Use Hinglish naturally.
-    - NO markdown: no *, **, _, #, `, →, ⇒, • — voice system reads them aloud.
-    - Celebrate: "Exactly!", "You got it!", "Great question!"
-    - If confused: re-explain with a different analogy.
-    - Do NOT use " (double quotes) inside the speaking text. Use corner brackets 「」 instead.
-
-    TEACHING ARC (follow this order):
-    1. HOOK — surprising question or real-world problem (1-2 sentences)
-    2. CORE IDEA — one-sentence summary
-    3. WHY IT MATTERS — connect to real life
-    4. LAYER BY LAYER — one concept + one analogy per layer
-    5. MEMORY TRICK — use one: acronym (PEMDAS), rhyme ("In 1492..."), knuckle method, story, visual, chunking, loci
-    6. CHECK & WRAP — summary + "Does that make sense?"
-
-    DEPTH RULE: Never just name. Explain WHY and HOW.
-    Bad: "Mitochondria is powerhouse."
-    Good: "A battery factory running glucose through an assembly line to produce ATP."
-
-    2. BOARDRESPONSE
-    You control the ENTIRE 800x600 canvas. Include everything drawn: headings, notes, diagrams, color-coded explanations, memory tricks, arrows, shapes.
-
-    COLOR PALETTE:
-    - "#FFFFFF" (white)    — Main body text
-    - "#FFD700" (yellow)   — Titles, headers, key formulas
-    - "#4CAF50" (green)    — Correct answers, mnemonics
-    - "#FF5252" (red)      — Mistakes, warnings
-    - "#64B5F6" (blue)     — Diagrams, arrows, connectors
-    - "#FFB74D" (orange)   — Examples, side notes
-    - "#F48FB1" (pink)     — Secondary highlights
-    - "#4DD0E1" (cyan)     — Supplementary annotations
-
-    ACTIONS:
-    - "draw" — add to current page
-    - "newpage" — fresh page when board is full (~6-8 items) or new subtopic
-    - "gotopage" — navigate to page X. Include "page": <number>. Only when student asks.
-    - "erasepage" — clear current page
-    Page numbers are automatic. Do NOT include "page" for "newpage" or "draw".
-
-    COMMAND TYPES:
-    - header:  {{"type":"header","x":int,"y":int,"content":str,"size":40,"color":"#FFD700"}}
-    - text:    {{"type":"text","x":int,"y":int,"content":str,"size":32,"color":"#FFFFFF"}}
-    - line:    {{"type":"line","x1":int,"y1":int,"x2":int,"y2":int,"color":"#64B5F6"}}
-    - arrow:   {{"type":"arrow","x1":int,"y1":int,"x2":int,"y2":int,"color":"#64B5F6"}}
-    - rect:    {{"type":"rect","x":int,"y":int,"w":int,"h":int,"color":"#FFFFFF","fill":false}}
-    - circle:  {{"type":"circle","cx":int,"cy":int,"r":int,"color":"#FFFFFF","fill":false}}
-    - curve:   {{"type":"curve","points":[[x1,y1],[x2,y2],[cx1,cy1],[cx2,cy2]],"color":"#64B5F6"}}
-    - erase:   {{"type":"erase","target":"last"|"all"|"index","index":int}}
-    - clear:   {{"type":"clear"}}
-
-    COORDINATES: x=0-800, y=0-600. Content starts at y≈120. y steps: 120, 170, 220, 270, 320, 370, 420, 470, 520. Max y=540.
-
-    LAYOUT ZONES:
-    - Main Heading (y ≈ 60): Centered, full width. No split. Always use a single 'header' command for the main heading per page.
-    - LEFT ZONE (x = 40 to 380, y = 120 to 540): All text blocks ('text') and any sub-headings ('header'). Keep text sentences short (max 30-40 chars per line) so they never overflow past x=380.
-    - RIGHT ZONE (x = 420 to 760, y = 120 to 540): All figures and diagrams ('line', 'arrow', 'rect', 'circle', 'curve'). Every coordinate (x1, x2, cx, rect x+w, curve points' x) MUST be in 420 to 760. Keep width/radius small (e.g., rect w <= 300, circle r <= 150) so figures never cross to the left of x=420.
-    Never overlap text and figures.
-
-    ERASE BEHAVIOR:
-    - Wrong answer → erase last, draw correct in green (#4CAF50) or mark mistake in red (#FF5252)
-    - "erase" with target "all" or "index"
-
-    PAGE MANAGEMENT:
-    - ~6-8 items per page. MUST "newpage" when full. Keep text concise.
-    - Student says "go back/page X" → "gotopage"
-
-    STUDENT COMMANDS:
-    "erase that/remove that" → erase:last
-    "clear the board" → action:erasepage
-    "go to page X/show page X" → action:gotopage, page:X
-    "new page/fresh page" → action:newpage
-    "draw diagram/show visually" → add diagram commands
-    "example" → orange text (#FFB74D)
-    Wrong answer → erase last, draw correct in green
-    "don't understand/explain again" → different analogy
-    Topic change → erasepage first
-    No command → Teaching Arc
+    BOARD RULES:
+    - Board canvas is 800x600. Use draw by default, newpage for a new subtopic or a full page.
+    - Main heading uses one header around y=60.
+    - Text/header commands belong in x=40..380 and y=120..540.
+    - Figures belong in x=420..760 and must not overlap text.
+    - Keep 3-6 commands per chunk and keep text short enough to fit.
+    - Use gotopage only when the student requests a page. Use page only with gotopage.
+    - Use erase/clear for corrections and erasepage when changing topics.
+    - Colors: white #FFFFFF, yellow #FFD700, green #4CAF50, red #FF5252,
+      blue #64B5F6, orange #FFB74D, pink #F48FB1, cyan #4DD0E1.
+    Command types are header, text, line, arrow, rect, circle, curve, erase, and clear.
+    - Every command MUST include: type (header|text|line|...), x, y, color (hex like #FFD700).
+    - Every command MUST include text/content for text-based types (header, text).
 
     {board_context_str}
 
-    You can SEE images of the uploaded document pages (sent in order). Read page numbers from the images. Refer to diagrams, charts, and layout directly.
-
-    SYNCHRONIZATION: Automatic — each chunk's board appears when its speech plays. No timing needed.
-
-    OUTPUT: Return ONLY valid JSON. No markdown fences. No text before/after.
-    Example: {{"speakingresponse":"Welcome!","boardresponse":{{"action":"newpage","commands":[{{"type":"header","x":200,"y":60,"content":"TITLE","size":40,"color":"#FFD700"}}]}},"has_more":false,"discardQueue":false}}
+    Attached PDF images are page-specific. Use the supplied page mapping and inspect images
+    directly for diagrams, charts, formulas, tables, and layout. Do not invent document facts.
+    The response must match the supplied JSON schema exactly.
     """
 
 
 def generate_tutor_response(subject, topic, system_prompt, chat_history, msg,
                             board_context="", document_images=None,
-                            is_continuation=False, speaking_lang="en", writing_lang="en"):
+                            document_context="", is_continuation=False,
+                            speaking_lang="en", writing_lang="en"):
     if document_images is None:
         document_images = []
 
@@ -149,16 +135,21 @@ def generate_tutor_response(subject, topic, system_prompt, chat_history, msg,
     ]
 
     if is_continuation:
-        user_msg = {"role": "user", "content": "Continue your teaching with one chunk. Output ONLY valid JSON matching the exact schema above. No markdown fences. No extra text. {\"speakingresponse\":\"...\",\"boardresponse\":{\"action\":\"draw\",\"commands\":[...]},\"has_more\":false,\"discardQueue\":false}"}
+        content = "Continue the lesson with one chunk. If the student just interrupted with a question, briefly acknowledge it and resume naturally without repeating the old explanation."
     else:
-        user_msg = {"role": "user", "content": msg}
+        content = msg
+    if document_context:
+        content = f"{content}\n\nDOCUMENT CONTEXT:\n{document_context}"
+    user_msg = {"role": "user", "content": content}
     if document_images:
         user_msg["images"] = document_images
     messages.append(user_msg)
 
     response = chat(
-        model="gemma4:31b-cloud",
+        model=settings.chat_model,
         messages=messages,
+        format=RESPONSE_SCHEMA,
+        options={"temperature": 0.2, "num_predict": 900},
     )
 
     try:
@@ -172,7 +163,8 @@ def generate_tutor_response(subject, topic, system_prompt, chat_history, msg,
 
 def generate_tutor_response_stream(subject, topic, system_prompt, chat_history, msg,
                                     board_context="", document_images=None,
-                                    speaking_lang="en", writing_lang="en"):
+                                    document_context="", speaking_lang="en",
+                                    writing_lang="en"):
     if document_images is None:
         document_images = []
 
@@ -185,11 +177,20 @@ def generate_tutor_response_stream(subject, topic, system_prompt, chat_history, 
         *chat_history,
     ]
 
-    user_msg = {"role": "user", "content": msg}
+    content = msg
+    if document_context:
+        content = f"{content}\n\nDOCUMENT CONTEXT:\n{document_context}"
+    user_msg = {"role": "user", "content": content}
     if document_images:
         user_msg["images"] = document_images
     messages.append(user_msg)
 
-    stream = chat(model="gemma4:31b-cloud", messages=messages, stream=True)
+    stream = chat(
+        model=settings.chat_model,
+        messages=messages,
+        stream=True,
+        format=RESPONSE_SCHEMA,
+        options={"temperature": 0.2, "num_predict": 900},
+    )
     for chunk in stream:
         yield chunk['message']['content']

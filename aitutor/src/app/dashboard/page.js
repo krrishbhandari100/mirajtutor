@@ -66,11 +66,12 @@ const Page = () => {
             return () => { cancelled = true; clearTimeout(id); };
         }
 
-        fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/fetch_rooms?token=${token}`, {
+        fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/fetch_rooms`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-            }
+            },
+            body: JSON.stringify({ token })
         }).then(res => res.json())
         .then(data => {
             if (!cancelled) {

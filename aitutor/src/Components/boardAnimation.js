@@ -1,4 +1,4 @@
-import opentype from 'opentype.js';
+import { parse as parseOpenType } from 'opentype.js';
 
 let loadedFont = null;
 
@@ -7,7 +7,7 @@ export async function initFont(fontPath = '/fonts/PatrickHand-Regular.ttf') {
   try {
     const response = await fetch(fontPath);
     const buffer = await response.arrayBuffer();
-    loadedFont = opentype.parse(buffer);
+    loadedFont = parseOpenType(buffer);
   } catch (err) {
     console.warn('Handwriting font load failed, using fillText fallback:', err);
     loadedFont = null;

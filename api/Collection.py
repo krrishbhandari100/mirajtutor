@@ -6,6 +6,7 @@ import jwt
 from os import environ
 from pathlib import Path
 from dotenv import load_dotenv
+import bcrypt
 
 load_dotenv(dotenv_path=Path(__file__).parent / '.env')
 
@@ -35,7 +36,7 @@ class Room(SQLModel, table=True):
 
 
 DATABASE_URL = environ.get("DATABASE_URL", "sqlite+aiosqlite:///aiTutordb.db")
-print(f"🔍 Using DATABASE_URL: {DATABASE_URL}")
+print("Using configured database")
 
 connect_args = {}
 if DATABASE_URL.startswith("postgresql"):
@@ -76,14 +77,19 @@ async def add_user(first_name: str, last_name: str, email: str, password: str):
             return {"msg": "Some problem while signing up", "status": "error"}
 
 
-async def check_exists(email: str, password: str = ""):
+async def check_exists(email: str, password: str | None = None):
     async with AsyncSession(engine) as session:
-        statement = select(User).where(User.email == email).where(User.password == password)
+        statement = select(User).where(User.email == email)
         results = await session.execute(statement)
         users = results.scalars().all()
-        if len(users) == 1:
-            return True, list(users)
-        return False, list(users)
+        if password is None:
+            return bool(users), list(users)
+
+        matching_users = [
+            user for user in users
+            if bcrypt.checkpw(password.encode("utf-8"), user.password.encode("utf-8"))
+        ]
+        return bool(matching_users), matching_users
 
 
 async def add_room(token: str, prompt: str, roomname: str, topic: str):
@@ -166,9 +172,16 @@ async def delete_room(token: str, room_id: str):
         return {"status": "success", "msg": "Room deleted"}
 
 
-async def get_rooms_by_id(id: str):
+async def get_rooms_by_id(id: str, token: str):
     async with AsyncSession(engine) as session:
-        statement = select(Room).where(Room.roomId == id)
+        decoded_payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
+        user_statement = select(User).where(User.email == decoded_payload['email'])
+        user_results = await session.execute(user_statement)
+        user = user_results.scalars().first()
+        if not user:
+            return {"error": "Room not found"}
+
+        statement = select(Room).where(Room.roomId == id, Room.userId == user.userId)
         results = await session.execute(statement)
         room_obj = results.scalars().first()
 

@@ -20,12 +20,15 @@ const Page = () => {
       });
       const data = await response.json();
       console.log(data)
-      if(data['jwt']){
+      if(response.ok && data.jwt){
         localStorage.setItem('token', data['jwt']);
+        window.dispatchEvent(new Event('mirajtutor-auth-changed'));
         router.push('/dashboard');
       }
       else {
-        toast.error(data.message, {
+        // Handle both {detail: "..."} and {msg: "..."} error formats
+        const errorMsg = data.detail || data.msg || data.message || 'Login failed';
+        toast.error(errorMsg, {
           position: "top-right",
           autoClose: 5000,
           hideProgressBar: false,

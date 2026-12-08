@@ -26,32 +26,31 @@ function RoomContent() {
   // Speech Recognition (webkitSpeechRecognition)
   const recognitionRef = useRef(null);
   const recognitionRestartRef = useRef(true);
+  const lastFinalResultIndexRef = useRef(0);
+  const transcriptRef = useRef('');
+  const pendingTurnIdRef = useRef(null);
   const silenceTimeoutRef = useRef(null);
   const SILENCE_DELAY = 1500;
   const speakingRef = useRef(false);
 
-  // Interrupt detection (AnalyserNode RMS loop during AI speech)
-  const audioContextRef = useRef(null);
-  const analyserRef = useRef(null);
   const micStreamRef = useRef(null);
-  const interruptAnimationRef = useRef(null);
 
   // AI speech state
   const isTutorSpeakingRef = useRef(false);
-  const tutorCooldownRef = useRef(null);
-
-  // Recognition stays on always; COOLDOWN_DELAY removed — no auto-restart needed;
+  const tutorTextRef = useRef('');
+  const turnIdRef = useRef(0);
 
   // Session
   const isSessionActiveRef = useRef(false);
   const sessionStartingRef = useRef(false);
   const sessionStoppedRef = useRef(false);
-  const interruptedRef = useRef(false);
+  const interruptRequestedRef = useRef(false);
 
   // Queue
   const itemQueueRef = useRef([]);
   const isProcessingRef = useRef(false);
-  const interruptedQueueBackupRef = useRef([]);
+  const processNextItemRef = useRef(null);
+  const stopTutorSpeechRef = useRef(null);
 
   // =====================================================================
   // STATE
@@ -59,6 +58,7 @@ function RoomContent() {
 
   const [isSessionActive, setIsSessionActive] = useState(false);
   const [isTutorReady, setIsTutorReady] = useState(false);
+  const [isTutorSpeaking, setIsTutorSpeaking] = useState(false);
   const [statusText, setStatusText] = useState('Idle');
   const [isLoadingRoom, setIsLoadingRoom] = useState(true);
   const [roomInfo, setRoomInfo] = useState({ subject: '', topic: '', prevCtx: '' });
@@ -98,13 +98,38 @@ function RoomContent() {
 
   useEffect(() => {
     if (socket.connected) {
-      socket.emit('user_language', { lang: speakingLang });
+      socket.emit('user_language', { lang: speakingLang, turnId: turnIdRef.current });
     }
   }, [speakingLang]);
 
   // =====================================================================
   // SPEECH RECOGNITION (webkitSpeechRecognition)
   // =====================================================================
+
+  const normalizeTokens = (text) => text
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const isLikelyTutorEcho = (text) => {
+    const incomingTokens = normalizeTokens(text);
+    const tutorTokens = new Set(normalizeTokens(tutorTextRef.current));
+    if (incomingTokens.length < 3 || tutorTokens.size === 0) return false;
+
+    const overlap = incomingTokens.filter((token) => tutorTokens.has(token)).length / incomingTokens.length;
+    return overlap > 0.7;
+  };
+
+  const beginSpeechTurn = () => {
+    if (pendingTurnIdRef.current !== null) return pendingTurnIdRef.current;
+
+    const nextTurnId = turnIdRef.current + 1;
+    turnIdRef.current = nextTurnId;
+    pendingTurnIdRef.current = nextTurnId;
+    socket.emit('speech_started', { turnId: nextTurnId });
+    return nextTurnId;
+  };
 
   const startRecognition = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -122,40 +147,48 @@ function RoomContent() {
     recognition.interimResults = true;
     recognition.lang = speakingLangRef.current + '-IN';
     recognition.maxAlternatives = 1;
+    lastFinalResultIndexRef.current = 0;
 
     recognition.onresult = (event) => {
       if (!isSessionActiveRef.current || sessionStoppedRef.current) return;
       if (isMutedRef.current) return;
 
-      if (silenceTimeoutRef.current) {
-        clearTimeout(silenceTimeoutRef.current);
-        silenceTimeoutRef.current = null;
-      }
+      const firstChangedResult = event.resultIndex || 0;
+      const firstNewResult = Math.max(firstChangedResult, lastFinalResultIndexRef.current);
 
-      const last = event.results[event.results.length - 1];
-      if (!last.isFinal) return;
+      for (let index = firstNewResult; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        if (!result.isFinal) continue;
 
-      const text = last[0].transcript.trim();
-      if (!text) return;
+        lastFinalResultIndexRef.current = index + 1;
+        const text = result[0].transcript.trim();
+        if (!text || isLikelyTutorEcho(text)) continue;
 
-      if (isTutorSpeakingRef.current) {
-        // Student spoke while tutor was speaking — treat as interrupt
-        handleInterrupt(text);
-        // Fall through — transcript will be accumulated via silence timer
-        // and later emitted as speech_ended for backend processing
-      }
+        transcriptRef.current = `${transcriptRef.current} ${text}`.trim();
+        const turnId = beginSpeechTurn();
 
-      if (!speakingRef.current) {
+        if (isTutorSpeakingRef.current && !interruptRequestedRef.current) {
+          handleInterrupt(transcriptRef.current, turnId);
+        }
+
         speakingRef.current = true;
-        socket.emit('speech_started');
-      }
+        if (silenceTimeoutRef.current) clearTimeout(silenceTimeoutRef.current);
 
-      silenceTimeoutRef.current = setTimeout(() => {
-        speakingRef.current = false;
-        setStatusText('Processing...');
-        socket.emit('speech_ended', { text });
-        silenceTimeoutRef.current = null;
-      }, SILENCE_DELAY);
+        silenceTimeoutRef.current = setTimeout(() => {
+          const utterance = transcriptRef.current.trim();
+          const utteranceTurnId = pendingTurnIdRef.current;
+          transcriptRef.current = '';
+          pendingTurnIdRef.current = null;
+          speakingRef.current = false;
+          interruptRequestedRef.current = false;
+          silenceTimeoutRef.current = null;
+
+          if (utterance && utteranceTurnId !== null) {
+            setStatusText('Processing...');
+            socket.emit('speech_ended', { text: utterance, turnId: utteranceTurnId });
+          }
+        }, SILENCE_DELAY);
+      }
     };
 
     recognition.onerror = (event) => {
@@ -172,7 +205,7 @@ function RoomContent() {
     };
 
     recognition.onend = () => {
-      if (recognitionRestartRef.current && isSessionActiveRef.current && !sessionStoppedRef.current && !isTutorSpeakingRef.current) {
+      if (recognitionRestartRef.current && isSessionActiveRef.current && !sessionStoppedRef.current && !isMutedRef.current) {
         setTimeout(() => restartRecognitionRef.current?.(), 100);
       }
     };
@@ -193,25 +226,28 @@ function RoomContent() {
       recognitionRef.current = null;
     }
     speakingRef.current = false;
+    transcriptRef.current = '';
+    pendingTurnIdRef.current = null;
+    lastFinalResultIndexRef.current = 0;
   };
 
   // =====================================================================
   // INTERRUPT HELPERS
   // =====================================================================
 
-  const handleInterrupt = async (transcript) => {
-    // Clear queue — new query takes absolute priority
+  const handleInterrupt = async (transcript, turnId = turnIdRef.current) => {
+    if (interruptRequestedRef.current && !transcript) return;
+
+    interruptRequestedRef.current = true;
     itemQueueRef.current = [];
-    interruptedQueueBackupRef.current = [];
+    tutorTextRef.current = '';
 
-    interruptedRef.current = true;
-    isProcessingRef.current = false;
-
-    // Stop avatar speech if playing
-    await stopTutorSpeech();
-
-    socket.emit('user_interrupted', { text: transcript });
+    socket.emit('user_interrupted', { text: transcript || '', turnId });
     setStatusText('Listening...');
+
+    // Do not release isProcessingRef here. The active queue item must finish
+    // unwinding before a new item can start, otherwise two audio sources overlap.
+    await stopTutorSpeech();
   };
 
   // =====================================================================
@@ -221,15 +257,19 @@ function RoomContent() {
   const setTutorSpeaking = (speaking) => {
     if (speaking) {
       isTutorSpeakingRef.current = true;
-      // Recognition stays on always; transcript will be used for interrupt trigger
     } else {
       isTutorSpeakingRef.current = false;
+      tutorTextRef.current = '';
     }
+    setIsTutorSpeaking(speaking);
   };
 
   const stopTutorSpeech = async () => {
     const avatar = avatarRef.current;
-    if (!avatar) return;
+    if (!avatar) {
+      setTutorSpeaking(false);
+      return;
+    }
     try {
       if (typeof avatar.stop === 'function') await avatar.stop();
       if (typeof avatar.stopSpeaking === 'function') await avatar.stopSpeaking();
@@ -244,9 +284,13 @@ function RoomContent() {
     }
   };
 
+  stopTutorSpeechRef.current = stopTutorSpeech;
+
   // =====================================================================
   // SEQUENTIAL CHUNK QUEUE
   // =====================================================================
+
+  const isCurrentTurn = (turnId) => turnId === turnIdRef.current;
 
   const processNextItem = async () => {
     if (isProcessingRef.current) return;
@@ -259,6 +303,15 @@ function RoomContent() {
 
     isProcessingRef.current = true;
     const data = itemQueueRef.current.shift();
+    const itemTurnId = Number.isFinite(Number(data?.turnId))
+      ? Number(data.turnId)
+      : turnIdRef.current;
+
+    if (!isCurrentTurn(itemTurnId)) {
+      isProcessingRef.current = false;
+      processNextItem();
+      return;
+    }
 
     try {
       if (data.boardresponse) {
@@ -282,21 +335,20 @@ function RoomContent() {
       }
 
       if (sessionStoppedRef.current) {
-        setStatusText('Session active');
-        isProcessingRef.current = false;
         return;
       }
 
+      if (!isCurrentTurn(itemTurnId)) return;
+
       if (!data.audio || !avatarRef.current) {
         setStatusText('Session active');
-        isProcessingRef.current = false;
         setTutorSpeaking(false);
-        processNextItem();
         return;
       }
 
       setStatusText('Tutor speaking...');
       setTutorSpeaking(true);
+      tutorTextRef.current = data.text || '';
 
       const binaryString = atob(data.audio);
       const bytes = new Uint8Array(binaryString.length);
@@ -310,6 +362,11 @@ function RoomContent() {
 
       const audioBuffer = await audioCtx.decodeAudioData(bytes.buffer.slice(0));
 
+      if (!isCurrentTurn(itemTurnId) || sessionStoppedRef.current) {
+        setTutorSpeaking(false);
+        return;
+      }
+
       const audioObject = {
         audio: audioBuffer,
         words: data.words || [],
@@ -319,8 +376,6 @@ function RoomContent() {
 
       if (sessionStoppedRef.current) {
         setTutorSpeaking(false);
-        setStatusText('Session active');
-        isProcessingRef.current = false;
         return;
       }
 
@@ -339,13 +394,14 @@ function RoomContent() {
       if (!sessionStoppedRef.current) setStatusText('Session active');
     } finally {
       isProcessingRef.current = false;
-      if (interruptedRef.current) {
-        interruptedRef.current = false;
+      if (sessionStoppedRef.current) {
         setTutorSpeaking(false);
-        if (!sessionStoppedRef.current) setStatusText('Session active');
         return;
       }
-      // If interrupt happened and queue was cleared externally, skip resume
+      if (!isCurrentTurn(itemTurnId)) {
+        setTutorSpeaking(false);
+        return;
+      }
       if (itemQueueRef.current.length === 0) {
         setStatusText('Session active');
         if (!sessionStoppedRef.current) setTutorSpeaking(false);
@@ -354,6 +410,8 @@ function RoomContent() {
       processNextItem();
     }
   };
+
+  processNextItemRef.current = processNextItem;
 
   
 
@@ -378,9 +436,28 @@ function RoomContent() {
     if (!file) return;
     setIsUploading(true);
     try {
+      if (!socket.connected) {
+        socket.connect();
+        await new Promise((resolve, reject) => {
+          const onConnect = () => {
+            socket.off('connect', onConnect);
+            socket.off('connect_error', onError);
+            resolve();
+          };
+          const onError = (error) => {
+            socket.off('connect', onConnect);
+            socket.off('connect_error', onError);
+            reject(error);
+          };
+          socket.once('connect', onConnect);
+          socket.once('connect_error', onError);
+        });
+      }
+
       const formData = new FormData();
       formData.append('file', file);
-      formData.append('sid', socket.id || '');
+      formData.append('sid', socket.id);
+      formData.append('turn_id', String(turnIdRef.current));
       const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/upload_doc`, {
         method: 'POST',
         body: formData,
@@ -412,20 +489,12 @@ function RoomContent() {
       setStatusText('Starting session...');
 
       if (!socket.connected) socket.connect();
-      socket.emit('user_language', { lang: speakingLang });
+      socket.emit('user_language', { lang: speakingLang, turnId: turnIdRef.current });
 
       const micStream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
       micStreamRef.current = micStream;
-
-      const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const source = audioCtx.createMediaStreamSource(micStream);
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-      audioContextRef.current = audioCtx;
-      analyserRef.current = analyser;
 
       isSessionActiveRef.current = true;
       setIsSessionActive(true);
@@ -442,6 +511,7 @@ function RoomContent() {
         boardTotalPages: 1,
         speaking_lang: speakingLang,
         writing_lang: writingLang,
+        turnId: turnIdRef.current,
       };
       if (socket.connected) {
         socket.emit('session_context', contextPayload);
@@ -465,16 +535,13 @@ function RoomContent() {
 
     itemQueueRef.current = [];
     isProcessingRef.current = false;
-    interruptedQueueBackupRef.current = [];
     speakingRef.current = false;
+    transcriptRef.current = '';
+    pendingTurnIdRef.current = null;
+    interruptRequestedRef.current = false;
 
     stopRecognition();
     isTutorSpeakingRef.current = false;
-
-    if (tutorCooldownRef.current) {
-      clearTimeout(tutorCooldownRef.current);
-      tutorCooldownRef.current = null;
-    }
     if (silenceTimeoutRef.current) {
       clearTimeout(silenceTimeoutRef.current);
       silenceTimeoutRef.current = null;
@@ -499,20 +566,14 @@ function RoomContent() {
       micStreamRef.current.getTracks().forEach(t => t.stop());
       micStreamRef.current = null;
     }
-    if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-      audioContextRef.current.close();
-      audioContextRef.current = null;
-    }
-    analyserRef.current = null;
-    if (tutorCooldownRef.current) {
-      clearTimeout(tutorCooldownRef.current);
-      tutorCooldownRef.current = null;
-    }
     if (silenceTimeoutRef.current) {
       clearTimeout(silenceTimeoutRef.current);
       silenceTimeoutRef.current = null;
     }
     speakingRef.current = false;
+    transcriptRef.current = '';
+    pendingTurnIdRef.current = null;
+    interruptRequestedRef.current = false;
   };
 
   const toggleMute = () => {
@@ -544,6 +605,12 @@ function RoomContent() {
     }
   };
 
+  const interruptTutor = () => {
+    if (!isSessionActiveRef.current || !isTutorSpeakingRef.current) return;
+    const turnId = beginSpeechTurn();
+    void handleInterrupt('', turnId);
+  };
+
   // =====================================================================
   // REACT LIFECYCLES
   // =====================================================================
@@ -553,9 +620,11 @@ function RoomContent() {
       if (!roomId) return;
       setIsLoadingRoom(true);
       try {
-        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/get_room_info?room_id=${roomId}`, {
+        const token = localStorage.getItem('token');
+        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/get_room_info`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token, room_id: roomId }),
         });
         const data = await res.json();
         setRoomInfo({
@@ -583,8 +652,12 @@ function RoomContent() {
 
     const handleAIReply = (data) => {
       if (sessionStoppedRef.current) return;
-      itemQueueRef.current.push(data);
-      if (!isProcessingRef.current) processNextItem();
+      const turnId = Number.isFinite(Number(data?.turnId))
+        ? Number(data.turnId)
+        : turnIdRef.current;
+      if (turnId !== turnIdRef.current) return;
+      itemQueueRef.current.push({ ...data, turnId });
+      if (!isProcessingRef.current) processNextItemRef.current?.();
     };
 
     const handleBoardImage = (data) => {
@@ -593,9 +666,11 @@ function RoomContent() {
       if (board?.displayBoardImage && data) board.displayBoardImage(data);
     };
 
-    const handleQueueClear = () => {
+    const handleQueueClear = (data) => {
+      const turnId = Number.isFinite(Number(data?.turnId)) ? Number(data.turnId) : turnIdRef.current;
+      if (turnId !== turnIdRef.current) return;
       itemQueueRef.current = [];
-      isProcessingRef.current = false;
+      void stopTutorSpeechRef.current?.();
     };
 
     socket.off('connect');
@@ -850,6 +925,20 @@ function RoomContent() {
             )}
 
             <span className="w-px h-5 bg-white/[0.06]" />
+
+            {/* Interrupt tutor */}
+            <button
+              onClick={interruptTutor}
+              disabled={!isSessionActive || !isTutorSpeaking}
+              title="Interrupt tutor"
+              aria-label="Interrupt tutor"
+              className={`w-8 h-8 rounded-lg border flex items-center justify-center text-xs transition-all
+                ${!isSessionActive || !isTutorSpeaking
+                  ? 'opacity-20 cursor-not-allowed border-white/[0.04]'
+                  : 'border-red-400/30 text-red-400/80 bg-red-400/5 hover:bg-red-400/15 hover:border-red-400/50'}`}
+            >
+              ✋
+            </button>
 
             {/* Mute */}
             <button

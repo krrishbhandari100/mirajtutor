@@ -12,3 +12,7 @@ opencode-sessions.txt
 .env
 .env.*
 !.env.example
+HANDOFF.md
+LangChain & Generative AI_ Complete Implementation and Revision Reference.md
+prompts.txt
+session-38196eb7-20a0-4ed7-9f5c-a1ee3701f910.md

@@ -15,6 +15,13 @@ const BOARD_W = 800;
 const BOARD_H = 600;
 const CHAR_DRAW_DURATION = 0.055;
 
+function imageSource(imageBase64) {
+  if (!imageBase64) return imageBase64;
+  return imageBase64.startsWith('data:')
+    ? imageBase64
+    : `data:image/jpeg;base64,${imageBase64}`;
+}
+
 export default function BoardCanvas({ onReady }) {
   const boardCanvasRef = useRef(null);
 
@@ -163,9 +170,15 @@ export default function BoardCanvas({ onReady }) {
   }
 
   const renderPage = useCallback((pageIndex) => {
-    const ctx = getCtx();
     const canvas = boardCanvasRef.current;
-    if (!ctx || !canvas) return;
+    if (!canvas) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      // Context not ready yet; try again on next animation frame
+      requestAnimationFrame(() => renderPage(pageIndex));
+      return;
+    }
 
     const pages = boardPagesRef.current;
     if (pageIndex < 0 || pageIndex >= pages.length) return;
@@ -175,18 +188,27 @@ export default function BoardCanvas({ onReady }) {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     const page = pages[pageIndex];
+    const drawCommands = () => {
+      for (const cmd of page.commands) {
+        const prog = cmd._progress !== undefined ? cmd._progress : 1;
+        drawCommand(ctx, cmd, canvas.width, canvas.height, prog);
+      }
+    };
+
     if (page.image) {
       const img = new Image();
+      img.onload = () => {
+        if (boardPagesRef.current[pageIndex] !== page) return;
+        ctx.globalAlpha = 1;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        drawCommands();
+      };
       img.src = page.image;
-      ctx.globalAlpha = 1;
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      return;
     }
 
-    for (const cmd of page.commands) {
-      const prog = cmd._progress !== undefined ? cmd._progress : 1;
-      drawCommand(ctx, cmd, canvas.width, canvas.height, prog);
-    }
-  }, [getCtx]);
+    drawCommands();
+  }, []);
 
   const startBoardAnimationLoop = useCallback(() => {
     if (boardAnimFrameRef.current) cancelAnimationFrame(boardAnimFrameRef.current);
@@ -318,7 +340,7 @@ export default function BoardCanvas({ onReady }) {
     boardPagesRef.current[idx] = {
       ...boardPagesRef.current[idx],
       commands: boardPagesRef.current[idx]?.commands || [],
-      image: image_base64,
+      image: imageSource(image_base64),
     };
     renderPage(idx);
   }, [renderPage]);
@@ -401,10 +423,11 @@ export default function BoardCanvas({ onReady }) {
   useEffect(() => {
     sizeCanvas();
     const onResize = () => sizeCanvas();
+    const drawTimers = drawTimersRef.current;
     window.addEventListener('resize', onResize);
     return () => {
       window.removeEventListener('resize', onResize);
-      drawTimersRef.current.forEach(t => clearTimeout(t));
+      drawTimers.forEach(t => clearTimeout(t));
       if (boardAnimFrameRef.current) cancelAnimationFrame(boardAnimFrameRef.current);
     };
   }, [sizeCanvas]);

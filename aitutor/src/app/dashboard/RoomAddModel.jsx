@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 export default function CreateRoomModal({ isOpen, onClose, onCreate }) {
   const [roomName, setRoomName] = useState("");
@@ -96,7 +96,6 @@ export default function CreateRoomModal({ isOpen, onClose, onCreate }) {
             </button>
             <button
               type="submit"
-              onClick={()=>onCreate(roomName, topic, prompt)}
               disabled={!roomName || !topic || !prompt}
               className="px-6 py-2.5 bg-white text-[#0A0A0F] font-bold rounded-xl hover:bg-white/90 shadow-lg shadow-amber-500/15 disabled:opacity-50 disabled:cursor-not-allowed transition-all active:scale-95"
             >

@@ -171,7 +171,7 @@ export default function Home() {
               <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-amber-200/20 to-amber-400/20 flex items-center justify-center mb-6 group-hover:scale-110 transition-transform duration-500">
                 <svg className="w-7 h-7 text-amber-200" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M4.26 10.147a60.438 60.438 0 0 0-.491 6.347A48.627 48.627 0 0 1 12 20.904a48.627 48.627 0 0 1 8.232-4.41 60.46 60.46 0 0 0-.491-6.347m-15.482 0a50.57 50.57 0 0 0-2.658-.813A59.905 59.905 0 0 1 12 3.493a59.902 59.902 0 0 1 10.399 5.84c-.896.248-1.783.52-2.658.814m-15.482 0A50.697 50.697 0 0 1 12 13.489a50.702 50.702 0 0 1 7.74-3.342"/></svg>
               </div>
-              <h3 className="text-xl font-bold text-amber-100 mb-3">11 Languages</h3>
+               <h3 className="text-xl font-bold text-amber-100 mb-3">9 Languages</h3>
               <p className="text-amber-200/70 leading-relaxed text-sm">Hindi, Tamil, Bengali, Marathi &amp; more. Voice-first, accent-perfect, local.</p>
               <div className="mt-6 pt-6 border-t border-white/[0.03]">
                 <span className="text-amber-300/60 text-xs font-mono tracking-wider">03</span>

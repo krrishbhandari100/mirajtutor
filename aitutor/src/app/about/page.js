@@ -58,8 +58,8 @@ export default function About() {
         <div className="max-w-7xl mx-auto px-6">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-8">
             <div className="text-center opacity-0 animate-fade-up delay-1">
-              <div className="text-4xl sm:text-5xl font-black text-amber-300 mb-1">11</div>
-              <div className="text-sm font-medium text-amber-200/50">Indian Languages</div>
+               <div className="text-4xl sm:text-5xl font-black text-amber-300 mb-1">9</div>
+               <div className="text-sm font-medium text-amber-200/50">Supported Languages</div>
               <div className="w-10 h-0.5 bg-amber-400/30 mx-auto mt-3"></div>
             </div>
             <div className="text-center opacity-0 animate-fade-up delay-2">

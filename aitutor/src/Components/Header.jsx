@@ -1,21 +1,27 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation';
 
+const subscribeToAuth = (callback) => {
+    const handleChange = () => callback();
+    window.addEventListener('storage', handleChange);
+    window.addEventListener('mirajtutor-auth-changed', handleChange);
+    return () => {
+        window.removeEventListener('storage', handleChange);
+        window.removeEventListener('mirajtutor-auth-changed', handleChange);
+    };
+};
+
+const getAuthSnapshot = () => Boolean(window.localStorage.getItem('token'));
+const getServerAuthSnapshot = () => false;
+
 const Header = () => {
-    const [isLoggedIn, setIsLoggedIn] = useState(false);
+    const isLoggedIn = useSyncExternalStore(subscribeToAuth, getAuthSnapshot, getServerAuthSnapshot);
     const [isMenuOpen, setIsMenuOpen] = useState(false)
     const menuRef = useRef(null);
     const router = useRouter();
-
-    useEffect(() => {
-        const token = localStorage.getItem('token');
-        if (token) {
-            setIsLoggedIn(true);
-        }
-    }, []);
 
     useEffect(() => {
         const handleClickOutside = (event) => {
@@ -29,7 +35,7 @@ const Header = () => {
 
     const handleLogout = () => {
         localStorage.removeItem('token');
-        setIsLoggedIn(false);
+        window.dispatchEvent(new Event('mirajtutor-auth-changed'));
         router.push('/');
     };
 
