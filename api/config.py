@@ -6,7 +6,6 @@ Overrides from .env are applied automatically via python-dotenv.
 """
 
 from pathlib import Path
-from dotenv import load_dotenv
 from pydantic_settings import BaseSettings
 
 

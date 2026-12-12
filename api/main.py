@@ -4,6 +4,8 @@ import uuid
 from Collection import engine
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import FastAPI, HTTPException, Request, File, UploadFile, Form
+
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 for _stream in (sys.stdout, sys.stderr):
@@ -13,7 +15,6 @@ for _stream in (sys.stdout, sys.stderr):
         except (AttributeError, OSError, ValueError):
             pass
 
-from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 from Collection import (
     add_user,
@@ -231,10 +232,6 @@ async def delete_room_route(data: DeleteRoomSchema):
     except (jwt.InvalidTokenError, KeyError):
         raise HTTPException(status_code=401, detail="Invalid authentication token")
     return result
-
-
-from fastapi import File, UploadFile, Form
-
 
 @app.post("/upload_doc")
 async def upload_document(
